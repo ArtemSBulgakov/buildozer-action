@@ -1,4 +1,5 @@
 name: Build (with Buildozer master)
+
 on:
   push:
     branches-ignore:
@@ -11,8 +12,21 @@ on:
       - data
       - gh-pages
   schedule:
-      - cron: 0 0 */4 * * # at 00:00 UTC every fourth day
+    - cron: 0 0 */4 * * # at 00:00 UTC every fourth day
   workflow_dispatch:
+    inputs:
+      repository_root:
+        description: 'Path to repo root'
+        required: true
+        default: 'master'
+      workdir:
+        description: 'Directory with buildozer.spec'
+        required: true
+        default: 'test_app'
+      buildozer_version:
+        description: 'Buildozer version'
+        required: true
+        default: 'master'
 
 jobs:
   # Build job. Builds app for Android with Buildozer
@@ -27,12 +41,12 @@ jobs:
           path: master
 
       - name: Build with Buildozer
-        uses: ./master # REPLACE WITH ArtemSBulgakov/buildozer-action@v1
+        uses: ./master # أو استبدلها بـ ArtemSBulgakov/buildozer-action@v1 إذا تريد الإصدار الرسمي
         id: buildozer
         with:
-          repository_root: master
-          workdir: test_app
-          buildozer_version: master
+          repository_root: ${{ github.event.inputs.repository_root }}
+          workdir: ${{ github.event.inputs.workdir }}
+          buildozer_version: ${{ github.event.inputs.buildozer_version }}
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -40,7 +54,7 @@ jobs:
           name: package
           path: ${{ steps.buildozer.outputs.filename }}
 
-      - name: Checkout
+      - name: Checkout data branch
         uses: actions/checkout@v4
         with:
           path: data
@@ -49,7 +63,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: '3.13'
           architecture: x64
 
       - name: Push binary to data branch

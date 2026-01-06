@@ -42,11 +42,77 @@ jobs:
         with:
           path: master
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 9477386
-          packages: "platform-tools,platforms;android-33,build-tools;36.1.0"
+      - name: Prepare Android SDK (cmdline-tools) and accept licenses
+        shell: bash
+        run: |
+          set -eux
+
+          # Paths
+          REPO_ROOT="${{ inputs.repository_root || 'master' }}"
+          SDKROOT="$GITHUB_WORKSPACE/${REPO_ROOT}/.buildozer_global/android/platform/android-sdk"
+          mkdir -p "$SDKROOT"
+
+          # Ensure basic tools exist
+          sudo apt-get update -y
+          sudo apt-get install -y unzip curl || true
+
+          # Download commandline-tools (primary URL)
+          TMPDIR="$(mktemp -d)"
+          ZIP="$TMPDIR/cmdline-tools.zip"
+          URL="https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
+          if ! curl -fsSL -o "$ZIP" "$URL"; then
+            echo "::error::Failed to download commandline-tools from $URL"
+            rm -rf "$TMPDIR"
+            exit 1
+          fi
+
+          # Unpack into sdk_root/cmdline-tools/latest
+          unzip -q "$ZIP" -d "$TMPDIR"
+          # some zips produce a 'cmdline-tools' directory directly
+          if [ -d "$TMPDIR/cmdline-tools" ]; then
+            mkdir -p "$SDKROOT/cmdline-tools"
+            rm -rf "$SDKROOT/cmdline-tools/latest" || true
+            mv "$TMPDIR/cmdline-tools" "$SDKROOT/cmdline-tools/latest"
+          else
+            # fallback: move first extracted directory
+            firstdir=$(find "$TMPDIR" -maxdepth 1 -type d | tail -n +2 | head -n1)
+            if [ -n "$firstdir" ]; then
+              mkdir -p "$SDKROOT/cmdline-tools"
+              rm -rf "$SDKROOT/cmdline-tools/latest" || true
+              mv "$firstdir" "$SDKROOT/cmdline-tools/latest"
+            else
+              echo "::error::Failed to locate extracted commandline-tools"
+              rm -rf "$TMPDIR"
+              exit 1
+            fi
+          fi
+
+          # Create legacy shim at tools/bin/sdkmanager (Buildozer expects this path)
+          mkdir -p "$SDKROOT/tools/bin"
+          if [ -x "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
+            chmod +x "$SDKROOT/tools/bin/sdkmanager"
+          else
+            echo "::error::sdkmanager not found after extracting commandline-tools"
+            ls -R "$SDKROOT"
+            rm -rf "$TMPDIR"
+            exit 1
+          fi
+
+          # Export env for following operations
+          export ANDROID_SDK_ROOT="$SDKROOT"
+          export ANDROID_HOME="$SDKROOT"
+          export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
+
+          # Accept licenses (avoid broken pipe failing the step)
+          # redirect stderr and tolerate non-zero to be robust
+          yes | sdkmanager --sdk_root="$SDKROOT" --licenses 2>/dev/null || true
+
+          # Install required packages (best-effort; tolerate non-zero exits)
+          sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;36.1.0" || true
+
+          # cleanup temp
+          rm -rf "$TMPDIR"
 
       - name: Build with Buildozer
         uses: ./master

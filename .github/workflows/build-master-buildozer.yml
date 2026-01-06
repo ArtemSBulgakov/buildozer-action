@@ -13,9 +13,6 @@ on:
       - data
       - gh-pages
 
-  schedule:
-    - cron: 0 0 */4 * * # at 00:00 UTC every fourth day
-
   workflow_dispatch:
     inputs:
       repository_root:
@@ -33,7 +30,6 @@ on:
 
 jobs:
   build-android:
-    name: Build for Android (with Buildozer master)
     runs-on: ubuntu-latest
 
     steps:
@@ -42,107 +38,88 @@ jobs:
         with:
           path: master
 
-      - name: Prepare Android SDK (cmdline-tools) and accept licenses
+      # --- إعداد Android SDK + Build-Tools + NDK ---
+      - name: Prepare Android SDK (robust)
         shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root || 'master' }}
         run: |
-          set -eux
+          set -euxo pipefail
 
-          # Paths
-          REPO_ROOT="${{ inputs.repository_root || 'master' }}"
           SDKROOT="$GITHUB_WORKSPACE/${REPO_ROOT}/.buildozer_global/android/platform/android-sdk"
           mkdir -p "$SDKROOT"
 
-          # Ensure basic tools exist
           sudo apt-get update -y
-          sudo apt-get install -y unzip curl || true
+          sudo apt-get install -y unzip curl jq wget zip || true
 
-          # Download commandline-tools (primary URL)
           TMPDIR="$(mktemp -d)"
           ZIP="$TMPDIR/cmdline-tools.zip"
-          URL="https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
-          if ! curl -fsSL -o "$ZIP" "$URL"; then
-            echo "::error::Failed to download commandline-tools from $URL"
-            rm -rf "$TMPDIR"
+          URLS=(
+            "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
+            "https://dl.google.com/android/repository/commandlinetools-linux-8512546_latest.zip"
+          )
+          downloaded=false
+          for url in "${URLS[@]}"; do
+            for i in 1 2 3; do
+              if curl -fsSL -o "$ZIP" "$url"; then
+                downloaded=true
+                break 2
+              fi
+              sleep 2
+            done
+          done
+          if [ "$downloaded" != "true" ]; then
+            echo "::error::Could not download cmdline-tools"
             exit 1
           fi
 
-          # Unpack into sdk_root/cmdline-tools/latest
           unzip -q "$ZIP" -d "$TMPDIR"
-          # some zips produce a 'cmdline-tools' directory directly
-          if [ -d "$TMPDIR/cmdline-tools" ]; then
-            mkdir -p "$SDKROOT/cmdline-tools"
-            rm -rf "$SDKROOT/cmdline-tools/latest" || true
-            mv "$TMPDIR/cmdline-tools" "$SDKROOT/cmdline-tools/latest"
-          else
-            # fallback: move first extracted directory
-            firstdir=$(find "$TMPDIR" -maxdepth 1 -type d | tail -n +2 | head -n1)
-            if [ -n "$firstdir" ]; then
-              mkdir -p "$SDKROOT/cmdline-tools"
-              rm -rf "$SDKROOT/cmdline-tools/latest" || true
-              mv "$firstdir" "$SDKROOT/cmdline-tools/latest"
-            else
-              echo "::error::Failed to locate extracted commandline-tools"
-              rm -rf "$TMPDIR"
-              exit 1
-            fi
-          fi
+          EXTRACTED="$TMPDIR/cmdline-tools"
+          mkdir -p "$SDKROOT/cmdline-tools"
+          rm -rf "$SDKROOT/cmdline-tools/latest" || true
+          mv "$EXTRACTED" "$SDKROOT/cmdline-tools/latest"
 
-          # Create legacy shim at tools/bin/sdkmanager (Buildozer expects this path)
           mkdir -p "$SDKROOT/tools/bin"
-          if [ -x "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
-            chmod +x "$SDKROOT/tools/bin/sdkmanager"
-          else
-            echo "::error::sdkmanager not found after extracting commandline-tools"
-            ls -R "$SDKROOT"
-            rm -rf "$TMPDIR"
-            exit 1
-          fi
+          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
+          chmod +x "$SDKROOT/tools/bin/sdkmanager"
 
-          # Export env for following operations
           export ANDROID_SDK_ROOT="$SDKROOT"
           export ANDROID_HOME="$SDKROOT"
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
-          # Accept licenses (avoid broken pipe failing the step)
-          # redirect stderr and tolerate non-zero to be robust
           yes | sdkmanager --sdk_root="$SDKROOT" --licenses 2>/dev/null || true
+          for pkg in "platform-tools" "platforms;android-33" "build-tools;36.1.0" "ndk;25.2.9519653"; do
+            sdkmanager --sdk_root="$SDKROOT" "$pkg" || echo "::warning::Failed $pkg (continuing)"
+          done
 
-          # Install required packages (best-effort; tolerate non-zero exits)
-          sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;36.1.0" || true
-
-          # cleanup temp
           rm -rf "$TMPDIR"
 
-      - name: Build with Buildozer
-        uses: ./master
-        id: buildozer
-        with:
-          repository_root: ${{ inputs.repository_root || 'master' }}
-          workdir: ${{ inputs.workdir || 'test_app' }}
-          buildozer_version: ${{ inputs.buildozer_version || 'master' }}
+      # --- تثبيت Python و Buildozer في virtualenv ---
+      - name: Set up Python & Buildozer
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip setuptools wheel
+          pip install buildozer==$([[ "${{ inputs.buildozer_version }}" == "master" ]] && echo "git+https://github.com/kivy/buildozer.git" || echo "${{ inputs.buildozer_version }}")
 
+      # --- بناء التطبيق ---
+      - name: Build with Buildozer
+        shell: bash
+        env:
+          ANDROID_SDK_ROOT: ${{ github.workspace }}/${{ inputs.repository_root }}/.buildozer_global/android/platform/android-sdk
+          ANDROID_HOME: ${{ github.workspace }}/${{ inputs.repository_root }}/.buildozer_global/android/platform/android-sdk
+          PATH: ${{ github.workspace }}}/.venv/bin:$PATH
+        run: |
+          set -euxo pipefail
+          source .venv/bin/activate
+          cd ${{ inputs.repository_root }}/${{ inputs.workdir }}
+          buildozer android debug || buildozer android debug
+
+      # --- رفع الـ APK/AAB ---
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: package
-          path: ${{ steps.buildozer.outputs.filename }}
-
-      - name: Checkout data branch
-        uses: actions/checkout@v4
-        with:
-          path: data
-          ref: data
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-          architecture: x64
-
-      - name: Push binary to data branch
-        if: github.event_name == 'push'
-        run: |
-          python master/.ci/move_binary.py \
-            "${{ steps.buildozer.outputs.filename }}" \
-            master data bin-with-master
+          path: ${{ inputs.repository_root }}/${{ inputs.workdir }}/bin

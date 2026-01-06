@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install buildozer==1.5.0 pip install cython==0.29.36
+          pip install buildozer==1.5.0 
 
       # --- إعداد Android SDK + NDK ---
       - name: Prepare Android SDK (robust)
@@ -107,6 +107,8 @@ jobs:
         shell: bash
         run: |
           cd $GITHUB_WORKSPACE/master/test_app
+          python -m pip install --upgrade pip setuptools wheel
+          pip install cython==0.29.36 buildozer==1.5.0
 
           buildozer android debug
 

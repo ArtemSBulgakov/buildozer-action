@@ -78,10 +78,10 @@ jobs:
           set -euxo pipefail
           NDK_ROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform"
           mkdir -p "$NDK_ROOT"
-          curl -fsSL -o "$NDK_ROOT/android-ndk.zip" \
-            https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
-          unzip -q "$NDK_ROOT/android-ndk.zip" -d "$NDK_ROOT"
-          rm "$NDK_ROOT/android-ndk.zip"
+          curl -fsSL -o "$NDK_ROOT/android‑ndk.zip" \
+            https://dl.google.com/android/repository/android‑ndk‑r25b-linux.zip
+          unzip -q "$NDK_ROOT/android‑ndk.zip" -d "$NDK_ROOT"
+          rm "$NDK_ROOT/android‑ndk.zip"
 
       - name: Build Debug APK
         shell: bash
@@ -92,11 +92,14 @@ jobs:
           set -euxo pipefail
           cd "$GITHUB_WORKSPACE/$REPO_ROOT/$WORKDIR"
           buildozer android debug --verbose --yes
-          
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
           path: ${{ inputs.workdir }}/bin/*.apk
-          
+
+      - name: End tasks
+        shell: bash
+        run: |
+          echo "============== Build process finished =============="

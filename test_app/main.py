@@ -1,13 +1,15 @@
-from time import  sleep
+From the time of import sleep
 
-from kivy.app import App
-from kivy.lang import Builder
-
-
-class MainApp(App):
-    def build(self):
-        return Builder.load_file("main.kv")
+From the import application kivy.app
+From kivy.lang import constructor
 
 
-if __name__ == "__main__":
+
+
+Main application class (application):
+    Defensive construction (self):
+        Return Builder.load_file("main.kv")
+
+
+If __name__ == "__main__":
     MainApp().run()

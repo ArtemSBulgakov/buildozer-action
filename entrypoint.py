@@ -32,7 +32,7 @@ def main():
 def change_owner(user, repository_root):
     # GitHub sets root as owner of repository directory. Change it to user
     # And return to root after all commands
-    subprocess.check_call(["sudo", "chown", "-R", user, repository_root])
+    return
 
 
 def fix_home():

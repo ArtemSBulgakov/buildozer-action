@@ -2,6 +2,7 @@ From the time of import sleep
 
 From the import application kivy.app
 From kivy.lang import constructor
+print("hello")
 
 
 

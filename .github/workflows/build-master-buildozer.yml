@@ -68,7 +68,7 @@ jobs:
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
           # قبول كل الرخص
-          yes | "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" --licenses
+          yes | "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" --licenses 2>/dev/null || true
 
           # تثبيت build-tools و platform-tools المطلوبة
           "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-33" "build-tools;36.1.0"

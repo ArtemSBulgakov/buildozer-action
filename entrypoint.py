@@ -1,16 +1,21 @@
 #!/bin/python3
 """
-Buildozer action
-================
+Buildozer action — venv-safe version.
 
-Sets environment variables, installs Buildozer, applies patches, changes directory,
-runs Buildozer, and finds output file.
+Creates a virtualenv inside the repository, installs Buildozer into it,
+patches the Buildozer installation (global_buildozer_dir), cd's to workdir,
+runs buildozer (answering 'y' to root prompts) and emits the output filename.
 """
 
 import os
 import subprocess
 import sys
 from os import environ as env
+
+# will be set by create_and_use_venv()
+VENV_DIR = None
+VENV_PYTHON = None
+VENV_BIN = None
 
 
 def main():
@@ -19,43 +24,91 @@ def main():
 
     change_owner(env.get("USER", "runner"), repository_root)
     fix_home()
+
+    # create and use virtualenv to avoid PEP 668 issues
+    create_and_use_venv(repository_root)
+
+    # install buildozer into venv (and its deps)
     install_buildozer(env["INPUT_BUILDOZER_VERSION"])
+
     apply_buildozer_settings()
+
+    # apply patches to the buildozer installation located in the venv
     apply_patches()
+
+    # make sure we run in the project workdir
     change_directory(repository_root, workdir)
+
+    # run buildozer using the venv (PATH was already updated)
     run_command(env["INPUT_COMMAND"])
+
     set_output(repository_root, workdir)
 
 
 def change_owner(user, repository_root):
-    # GitHub sets root as owner; this function is a placeholder
+    # Placeholder (no-op). Could add chown logic if necessary.
     return
 
 
 def fix_home():
-    # Ensure HOME points to runner home
+    # Ensure HOME points somewhere reasonable
     env["HOME"] = env.get("HOME_DIR", env.get("HOME", "/home/runner"))
 
 
+def create_and_use_venv(repository_root):
+    """
+    Create a repo-local virtualenv at <repository_root>/.venv (if not exists),
+    and update env so subsequent installs/run use it.
+    """
+    global VENV_DIR, VENV_PYTHON, VENV_BIN
+    VENV_DIR = os.path.join(repository_root, ".venv")
+    python_creator = sys.executable  # system python used to create venv
+
+    if not os.path.exists(VENV_DIR):
+        print(f"Creating virtualenv at {VENV_DIR} ...")
+        subprocess.check_call([python_creator, "-m", "venv", VENV_DIR])
+    else:
+        print(f"Using existing virtualenv at {VENV_DIR} ...")
+
+    VENV_PYTHON = os.path.join(VENV_DIR, "bin", "python")
+    VENV_BIN = os.path.join(VENV_DIR, "bin")
+
+    # upgrade pip inside venv
+    subprocess.check_call([VENV_PYTHON, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"])
+
+    # export to environment so later steps use venv
+    env["VIRTUAL_ENV"] = VENV_DIR
+    env["PATH"] = VENV_BIN + ":" + env.get("PATH", "")
+    print(f"Activated venv: {VENV_PYTHON}")
+
+
 def install_buildozer(buildozer_version):
-    print("::group::Installing Buildozer")
-    pip_install = [sys.executable] + "-m pip install --user --upgrade --break-system-packages".split()
+    """
+    Install buildozer into the venv (using the venv python).
+    """
+    print("::group::Installing Buildozer into venv")
+    if not VENV_PYTHON:
+        print("::error::Venv not prepared")
+        exit(1)
+
+    pip_cmd = [VENV_PYTHON, "-m", "pip", "install", "--upgrade"]
 
     if buildozer_version == "stable":
-        subprocess.check_call([*pip_install, "buildozer"])
+        subprocess.check_call([*pip_cmd, "buildozer"])
     elif os.path.exists(buildozer_version) and os.path.exists(os.path.join(buildozer_version, "buildozer", "__init__.py")):
-        subprocess.check_call([*pip_install, buildozer_version])
+        subprocess.check_call([*pip_cmd, buildozer_version])
     elif buildozer_version.startswith("git+"):
-        subprocess.check_call([*pip_install, buildozer_version])
+        subprocess.check_call([*pip_cmd, buildozer_version])
     elif buildozer_version == "":
         print("::warning::Buildozer is not installed because buildozer_version is empty.")
     else:
-        subprocess.check_call([*pip_install, f"git+https://github.com/kivy/buildozer.git@{buildozer_version}"])
+        # install from github ref
+        subprocess.check_call([*pip_cmd, f"git+https://github.com/kivy/buildozer.git@{buildozer_version}"])
     print("::endgroup::")
 
 
 def apply_buildozer_settings():
-    # Disable interactions and accept licenses
+    # Disable interactive root prompt and accept Android SDK license
     env["BUILDOZER_WARN_ON_ROOT"] = "1"
     env["APP_ANDROID_ACCEPT_SDK_LICENSE"] = "1"
     env["BUILDOZER_BUILD_DIR"] = "./.buildozer"
@@ -72,20 +125,41 @@ def change_directory(repository_root, workdir):
 
 
 def apply_patches():
-    print("::group::Applying patches to Buildozer")
-    try:
-        import importlib
-        import site
-
-        importlib.reload(site)
-        globals()["buildozer"] = importlib.import_module("buildozer")
-    except ImportError:
-        print("::error::Cannot apply patches to Buildozer (ImportError).")
+    """
+    Apply the global_buildozer_dir patch to the buildozer package
+    installed inside the venv. We locate the file by asking the venv python.
+    """
+    print("::group::Applying patches to Buildozer (venv installation)")
+    if not VENV_PYTHON:
+        print("::error::Venv python not found.")
         print("::endgroup::")
         return
 
-    print("Changing global_buildozer_dir")
-    source = open(buildozer.__file__, "r", encoding="utf-8").read()
+    # ask venv python where buildozer is installed (if present)
+    try:
+        buildozer_file = (
+            subprocess.check_output(
+                [VENV_PYTHON, "-c", "import buildozer,inspect; print(buildozer.__file__)"],
+                stderr=subprocess.STDOUT,
+            )
+            .decode()
+            .strip()
+        )
+    except subprocess.CalledProcessError:
+        print("Buildozer not yet installed in venv — skipping patch step.")
+        print("::endgroup::")
+        return
+
+    print(f"Found buildozer file at: {buildozer_file}")
+
+    try:
+        with open(buildozer_file, "r", encoding="utf-8") as f:
+            source = f.read()
+    except Exception as e:
+        print(f"::error::Cannot read buildozer file: {e}")
+        print("::endgroup::")
+        return
+
     new_source = source.replace(
         """
     @property
@@ -98,17 +172,23 @@ def apply_patches():
         return '{env["GITHUB_WORKSPACE"]}/{env["INPUT_REPOSITORY_ROOT"]}/.buildozer_global'
 """,
     )
+
     if new_source == source:
-        print("::warning::Cannot change global buildozer directory.")
-    open(buildozer.__file__, "w", encoding="utf-8").write(new_source)
+        print("::warning::Cannot change global buildozer directory (no match).")
+    else:
+        with open(buildozer_file, "w", encoding="utf-8") as f:
+            f.write(new_source)
+        print("Patched buildozer global_buildozer_dir successfully.")
+
     print("::endgroup::")
 
 
 def run_command(command):
     print(f"Running command: {command}")
     try:
-        # Automatically answer 'y' to root prompt
-        subprocess.check_call(f"echo y | {command}", shell=True)
+        # ensure we use the venv buildozer binary by having VENV_BIN in PATH
+        # answer 'y' to potential root prompt
+        subprocess.check_call(f"echo y | {command}", shell=True, env=os.environ)
     except subprocess.CalledProcessError as e:
         print(f"::error::Error executing command: {command}")
         exit(e.returncode)

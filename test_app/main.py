@@ -1,17 +1,16 @@
-"""
-Simple Hello World app to test Buildozer Action.
+From the time of import sleep
 
-It builds Kivy app with file main.kv.
-"""
-
-from kivy.app import App
-from kivy.lang import Builder
+From the import application kivy.app
+From kivy.lang import constructor
+print("hello")
 
 
-class MainApp(App):
-    def build(self):
-        return Builder.load_file("main.kv")
 
 
-if __name__ == "__main__":
+Main application class (application):
+    Defensive construction (self):
+        Return Builder.load_file("main.kv")
+
+
+If __name__ == "__main__":
     MainApp().run()

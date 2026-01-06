@@ -1,56 +1,105 @@
-name: Build (with Buildozer master)
+name: Build Android APK with Buildozer 1.5.0
+
 on:
-  push:
-    branches-ignore:
-      - data
-      - gh-pages
-    tags:
-      - '**'
-  pull_request:
-    branches-ignore:
-      - data
-      - gh-pages
-  schedule:
-      - cron: 0 0 */4 * * # at 00:00 UTC every fourth day
+  workflow_dispatch:
+    inputs:
+      repository_root:
+        description: 'Repo root path'
+        required: true
+        default: 'master'
+      workdir:
+        description: 'Directory with buildozer.spec'
+        required: true
+        default: 'test_app'
 
 jobs:
-  # Build job. Builds app for Android with Buildozer
   build-android:
-    name: Build for Android (with Buildozer master)
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+
+      - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           path: master
 
-      - name: Build with Buildozer
-        uses: ./master # REPLACE WITH ArtemSBulgakov/buildozer-action@v1
-        id: buildozer
-        with:
-          repository_root: master
-          workdir: test_app
-          buildozer_version: master
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: package
-          path: ${{ steps.buildozer.outputs.filename }}
-
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          path: data
-          ref: data # Branch name
-
-      - name: Set up Python
+      - name: Setup Python 3.13
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-          architecture: x64
+          python-version: '3.13'
 
-      - name: Push binary to data branch
-        if: github.event_name == 'push'
-        run: python master/.ci/move_binary.py "${{ steps.buildozer.outputs.filename }}" master data bin-with-master
+      - name: Install Buildozer & Cython
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install buildozer==1.5.0 cython==0.29.36
+
+      - name: Prepare Android SDK
+        shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root }}
+        run: |
+          set -euxo pipefail
+
+          SDKROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform/android-sdk"
+          mkdir -p "$SDKROOT"
+
+          sudo apt-get update -y
+          sudo apt-get install -y unzip curl jq
+
+          TMP="$(mktemp -d)"
+          curl -fsSL -o "$TMP/cmdline-tools.zip" \
+            "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
+          unzip -q "$TMP/cmdline-tools.zip" -d "$TMP"
+
+          mkdir -p "$SDKROOT/cmdline-tools/latest"
+          mv "$TMP/cmdline-tools"/* "$SDKROOT/cmdline-tools/latest/"
+          rm -rf "$TMP"
+
+          # ✱ Create legacy `tools/bin/sdkmanager` as Buildozer expects
+          mkdir -p "$SDKROOT/tools/bin"
+          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
+          chmod +x "$SDKROOT/tools/bin/sdkmanager"
+
+          export ANDROID_HOME="$SDKROOT"
+          export ANDROID_SDK_ROOT="$SDKROOT"
+          export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
+
+          # Accept all licenses without prompt
+          yes | sdkmanager --sdk_root="$SDKROOT" --licenses || true
+
+          # Install only stable safe packages
+          sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+
+      - name: Install Android NDK (25b)
+        shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root }}
+        run: |
+          set -euxo pipefail
+          NDK_ROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform"
+          mkdir -p "$NDK_ROOT"
+          curl -fsSL -o "$NDK_ROOT/android‑ndk.zip" \
+            https://dl.google.com/android/repository/android‑ndk‑r25b-linux.zip
+          unzip -q "$NDK_ROOT/android‑ndk.zip" -d "$NDK_ROOT"
+          rm "$NDK_ROOT/android‑ndk.zip"
+
+      - name: Build Debug APK
+        shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root }}
+          WORKDIR: ${{ inputs.workdir }}
+        run: |
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE/$REPO_ROOT/$WORKDIR"
+          buildozer android debug --verbose --yes
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: ${{ inputs.workdir }}/bin/*.apk
+
+      - name: End tasks
+        shell: bash
+        run: |
+          echo "============== Build process finished =============="

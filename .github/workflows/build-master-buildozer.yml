@@ -42,6 +42,37 @@ jobs:
         with:
           path: master
 
+      # ===== إضافة خطوة تحضير Android SDK =====
+      - name: Prepare Android SDK and accept licenses
+        shell: bash
+        run: |
+          set -eux
+          SDKROOT="$GITHUB_WORKSPACE/${{ inputs.repository_root }}/.buildozer_global/android/platform/android-sdk"
+          mkdir -p "$SDKROOT"
+
+          TMPDIR="$(mktemp -d)"
+          ZIP="$TMPDIR/cmdline-tools.zip"
+          curl -fsSL -o "$ZIP" "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
+
+          unzip -q "$ZIP" -d "$TMPDIR"
+          mkdir -p "$SDKROOT/cmdline-tools"
+          mv "$TMPDIR/cmdline-tools" "$SDKROOT/cmdline-tools/latest"
+
+          # إنشاء الـ shim المطلوب لـ tools/bin/sdkmanager
+          mkdir -p "$SDKROOT/tools/bin"
+          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
+          chmod +x "$SDKROOT/tools/bin/sdkmanager"
+
+          export ANDROID_SDK_ROOT="$SDKROOT"
+          export ANDROID_HOME="$SDKROOT"
+          export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
+
+          # قبول كل الرخص
+          yes | "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" --licenses
+
+          # تثبيت build-tools و platform-tools المطلوبة
+          "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-33" "build-tools;36.1.0"
+
       - name: Build with Buildozer
         uses: ./master
         id: buildozer

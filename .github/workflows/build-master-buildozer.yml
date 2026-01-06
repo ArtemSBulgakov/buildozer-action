@@ -7,12 +7,12 @@ on:
       - gh-pages
     tags:
       - '**'
-
   pull_request:
     branches-ignore:
       - data
       - gh-pages
-
+  schedule:
+    - cron: 0 0 */4 * * # every 4th day at 00:00 UTC
   workflow_dispatch:
     inputs:
       repository_root:
@@ -33,24 +33,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # ================= Checkout Source =================
       - name: Checkout source
         uses: actions/checkout@v4
         with:
           path: master
 
-      # --- إعداد Android SDK + Build-Tools + NDK ---
-      - name: Prepare Android SDK (robust)
+      # ================= Prepare Android SDK =================
+      - name: Prepare Android SDK (robust, with verification)
         shell: bash
         env:
           REPO_ROOT: ${{ inputs.repository_root || 'master' }}
         run: |
           set -euxo pipefail
-
+          
           SDKROOT="$GITHUB_WORKSPACE/${REPO_ROOT}/.buildozer_global/android/platform/android-sdk"
           mkdir -p "$SDKROOT"
-
           sudo apt-get update -y
-          sudo apt-get install -y unzip curl jq wget zip || true
+          sudo apt-get install -y unzip curl jq || true
 
           TMPDIR="$(mktemp -d)"
           ZIP="$TMPDIR/cmdline-tools.zip"
@@ -88,38 +88,57 @@ jobs:
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
           yes | sdkmanager --sdk_root="$SDKROOT" --licenses 2>/dev/null || true
-          for pkg in "platform-tools" "platforms;android-33" "build-tools;36.1.0" "ndk;25.2.9519653"; do
-            sdkmanager --sdk_root="$SDKROOT" "$pkg" || echo "::warning::Failed $pkg (continuing)"
+          for pkg in "platform-tools" "platforms;android-33" "build-tools;36.1.0"; do
+            sdkmanager --sdk_root="$SDKROOT" "$pkg" || echo "::warning::Failed to install $pkg"
           done
 
+          find "$SDKROOT" -type f -name aidl -maxdepth 6 -print || true
           rm -rf "$TMPDIR"
 
-      # --- تثبيت Python و Buildozer في virtualenv ---
-      - name: Set up Python & Buildozer
+      # ================= Setup Python & Buildozer =================
+      - name: Setup Python & Buildozer
         shell: bash
         run: |
           set -euxo pipefail
+          cd $GITHUB_WORKSPACE/${{ inputs.repository_root || 'master' }}
           python3 -m venv .venv
           source .venv/bin/activate
           python -m pip install --upgrade pip setuptools wheel
-          pip install buildozer==$([[ "${{ inputs.buildozer_version }}" == "master" ]] && echo "git+https://github.com/kivy/buildozer.git" || echo "${{ inputs.buildozer_version }}")
 
-      # --- بناء التطبيق ---
+          if [ "${{ inputs.buildozer_version }}" = "master" ]; then
+            pip install git+https://github.com/kivy/buildozer.git
+          else
+            pip install buildozer==${{ inputs.buildozer_version }}
+          fi
+
+      # ================= Build with Buildozer =================
       - name: Build with Buildozer
         shell: bash
-        env:
-          ANDROID_SDK_ROOT: ${{ github.workspace }}/${{ inputs.repository_root }}/.buildozer_global/android/platform/android-sdk
-          ANDROID_HOME: ${{ github.workspace }}/${{ inputs.repository_root }}/.buildozer_global/android/platform/android-sdk
-          PATH: ${{ github.workspace }}}/.venv/bin:$PATH
         run: |
           set -euxo pipefail
-          source .venv/bin/activate
-          cd ${{ inputs.repository_root }}/${{ inputs.workdir }}
-          buildozer android debug || buildozer android debug
+          cd $GITHUB_WORKSPACE/${{ inputs.repository_root || 'master' }}/${{ inputs.workdir || 'test_app' }}
+          source ../.venv/bin/activate
+          buildozer android debug
 
-      # --- رفع الـ APK/AAB ---
+      # ================= Upload Artifacts =================
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: package
-          path: ${{ inputs.repository_root }}/${{ inputs.workdir }}/bin
+          path: ${{ inputs.repository_root || 'master' }}/test_app/bin
+
+      # ================= Checkout Data Branch =================
+      - name: Checkout data branch
+        uses: actions/checkout@v4
+        with:
+          path: data
+          ref: data
+
+      # ================= Push Binary to Data Branch =================
+      - name: Push binary to data branch
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          python master/.ci/move_binary.py \
+            "$GITHUB_WORKSPACE/${{ inputs.repository_root || 'master' }}/${{ inputs.workdir || 'test_app' }}/bin" \
+            master data bin-with-master

@@ -1,10 +1,12 @@
 #!/bin/python3
 """
-Buildozer action — venv-safe version.
+Buildozer action — venv-safe version with automatic SDK license acceptance.
 
 Creates a virtualenv inside the repository, installs Buildozer into it,
-patches the Buildozer installation (global_buildozer_dir), cd's to workdir,
-runs buildozer (answering 'y' to root prompts) and emits the output filename.
+patches the Buildozer installation (global_buildozer_dir), accepts Android SDK
+licenses and installs required build-tools/platforms (if sdkmanager exists),
+cd's to workdir, runs buildozer (answering 'y' to root prompts) and emits the
+output filename.
 """
 
 import os
@@ -35,6 +37,9 @@ def main():
 
     # apply patches to the buildozer installation located in the venv
     apply_patches()
+
+    # Accept Android SDK licenses and install build-tools/platforms if possible
+    accept_android_licenses_and_install()
 
     # make sure we run in the project workdir
     change_directory(repository_root, workdir)
@@ -115,6 +120,64 @@ def apply_buildozer_settings():
     env["BUILDOZER_BIN"] = "./bin"
 
 
+def accept_android_licenses_and_install():
+    """
+    If sdkmanager is available under the buildozer global SDK path, accept
+    licenses and try to install required packages (platform-tools, platform, build-tools).
+    This function is best-effort: if sdkmanager isn't present yet, it will warn and continue.
+    """
+    buildozer_global = os.path.join(env.get("GITHUB_WORKSPACE", ""), env.get("INPUT_REPOSITORY_ROOT", ""), ".buildozer_global")
+    sdk_root = os.path.join(buildozer_global, "android", "platform", "android-sdk")
+    sdkmanager = os.path.join(sdk_root, "tools", "bin", "sdkmanager")
+
+    if not os.path.exists(sdk_root):
+        # If sdk root doesn't exist yet, there is nothing to accept/install here.
+        print(f"::warning::SDK root not found at {sdk_root}. Skipping license acceptance/install step.")
+        return
+
+    if not os.path.exists(sdkmanager):
+        # Newer SDK commandline-tools layout may place sdkmanager in 'cmdline-tools'; try alternate path
+        alt_sdkmanager = os.path.join(sdk_root, "cmdline-tools", "bin", "sdkmanager")
+        if os.path.exists(alt_sdkmanager):
+            sdkmanager = alt_sdkmanager
+        else:
+            print(f"::warning::sdkmanager not found under {sdk_root}. Skipping license acceptance/install step.")
+            return
+
+    # Prepare env for sdkmanager
+    local_env = os.environ.copy()
+    local_env["ANDROID_SDK_ROOT"] = sdk_root
+    local_env["ANDROID_HOME"] = sdk_root
+    # Ensure sdkmanager is executable
+    try:
+        os.chmod(sdkmanager, 0o755)
+    except Exception:
+        pass
+
+    # Accept licenses
+    try:
+        print("Accepting Android SDK licenses (sdkmanager --licenses) ...")
+        subprocess.check_call(f'yes | "{sdkmanager}" --licenses', shell=True, env=local_env)
+        print("Accepted Android SDK licenses.")
+    except subprocess.CalledProcessError as e:
+        print(f"::warning::Failed to accept licenses with sdkmanager ({e}). Continuing — Buildozer may still prompt.")
+        # don't exit; continue to attempt to install packages
+
+    # Install required packages (best-effort)
+    packages = [
+        "platform-tools",
+        "platforms;android-33",
+        "build-tools;36.1.0",
+    ]
+    try:
+        print("Installing Android SDK packages:", packages)
+        pkg_cmd = f'"{sdkmanager}" ' + " ".join(f'"{p}"' for p in packages)
+        subprocess.check_call(pkg_cmd, shell=True, env=local_env)
+        print("Installed requested Android SDK packages.")
+    except subprocess.CalledProcessError as e:
+        print(f"::warning::Failed to install some SDK packages ({e}). Buildozer may still try to install them later.")
+
+
 def change_directory(repository_root, workdir):
     directory = os.path.join(repository_root, workdir)
     if not os.path.exists(directory):
@@ -169,7 +232,7 @@ def apply_patches():
         f"""
     @property
     def global_buildozer_dir(self):
-        return '{env["GITHUB_WORKSPACE"]}/{env["INPUT_REPOSITORY_ROOT"]}/.buildozer_global'
+        return '{env.get("GITHUB_WORKSPACE", "")}/{env.get("INPUT_REPOSITORY_ROOT", "")}/.buildozer_global'
 """,
     )
 

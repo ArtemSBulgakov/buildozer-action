@@ -7,7 +7,7 @@ source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
 
 version = 0.1
-requirements = python3,kivy==2.3.1,cython==0.29.37
+requirements = python3,kivy==2.3.1,cython==0.29.37,lamineml
 
 orientation = portrait
 fullscreen = 0

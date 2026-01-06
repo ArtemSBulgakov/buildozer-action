@@ -18,25 +18,22 @@ jobs:
 
     steps:
 
-      # 1) Checkout source
-      - uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v4
         with:
           path: master
 
-      # 2) Setup Python
       - name: Setup Python 3.13
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
 
-      # 3) Install Buildozer and Cython
       - name: Install Buildozer & Cython
         run: |
           python -m pip install --upgrade pip setuptools wheel
           pip install buildozer==1.5.0 cython==0.29.36
 
-      # 4) Prepare Android SDK + fix sdkmanager path
-      - name: Prepare Android SDK + Fix sdkmanager location
+      - name: Prepare Android SDK
         shell: bash
         env:
           REPO_ROOT: ${{ inputs.repository_root }}
@@ -47,50 +44,46 @@ jobs:
           mkdir -p "$SDKROOT"
 
           sudo apt-get update -y
-          sudo apt-get install -y unzip curl jq || true
+          sudo apt-get install -y unzip curl jq
 
-          # Download Android CLI tools
-          TMPDIR="$(mktemp -d)"
-          curl -fsSL -o "$TMPDIR/cmdline-tools.zip" \
+          TMP="$(mktemp -d)"
+          curl -fsSL -o "$TMP/cmdline-tools.zip" \
             "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
-          unzip -q "$TMPDIR/cmdline-tools.zip" -d "$TMPDIR"
+          unzip -q "$TMP/cmdline-tools.zip" -d "$TMP"
 
           mkdir -p "$SDKROOT/cmdline-tools/latest"
-          mv "$TMPDIR/cmdline-tools"/* "$SDKROOT/cmdline-tools/latest/"
-          rm -rf "$TMPDIR"
+          mv "$TMP/cmdline-tools"/* "$SDKROOT/cmdline-tools/latest/"
+          rm -rf "$TMP"
 
-          # Create legacy sdkmanager shim
+          # ✱ Create legacy `tools/bin/sdkmanager` as Buildozer expects
           mkdir -p "$SDKROOT/tools/bin"
-          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" \
-                  "$SDKROOT/tools/bin/sdkmanager"
+          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
           chmod +x "$SDKROOT/tools/bin/sdkmanager"
 
-          export ANDROID_SDK_ROOT="$SDKROOT"
           export ANDROID_HOME="$SDKROOT"
+          export ANDROID_SDK_ROOT="$SDKROOT"
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
-          # Accept all licenses
+          # Accept all licenses without prompt
           yes | sdkmanager --sdk_root="$SDKROOT" --licenses || true
 
-          # Install essential packages
+          # Install only stable safe packages
           sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
 
-      # 5) Install Android NDK
-      - name: Install Android NDK (r25b)
+      - name: Install Android NDK (25b)
         shell: bash
         env:
           REPO_ROOT: ${{ inputs.repository_root }}
         run: |
           set -euxo pipefail
-          BASE="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform"
-          mkdir -p "$BASE"
-          curl -fsSL -o "$BASE/ndk.zip" \
+          NDK_ROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform"
+          mkdir -p "$NDK_ROOT"
+          curl -fsSL -o "$NDK_ROOT/android-ndk.zip" \
             https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
-          unzip -q "$BASE/ndk.zip" -d "$BASE"
-          rm "$BASE/ndk.zip"
+          unzip -q "$NDK_ROOT/android-ndk.zip" -d "$NDK_ROOT"
+          rm "$NDK_ROOT/android-ndk.zip"
 
-      # 6) Build APK
-      - name: Build Android debug APK
+      - name: Build Debug APK
         shell: bash
         env:
           REPO_ROOT: ${{ inputs.repository_root }}
@@ -100,7 +93,6 @@ jobs:
           cd "$GITHUB_WORKSPACE/$REPO_ROOT/$WORKDIR"
           buildozer android debug --verbose --yes
 
-      # 7) Upload artifact
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:

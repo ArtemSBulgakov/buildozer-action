@@ -1,87 +1,120 @@
 name: Build Android App with Buildozer 1.5.0
 
 on:
+  push:
+    branches-ignore:
+      - data
+      - gh-pages
+  pull_request:
+    branches-ignore:
+      - data
+      - gh-pages
   workflow_dispatch:
+    inputs:
+      repository_root:
+        description: 'Path to repo root'
+        required: true
+        default: 'master'
+      workdir:
+        description: 'Directory with buildozer.spec'
+        required: true
+        default: 'test_app'
 
 jobs:
   build-android:
     runs-on: ubuntu-latest
 
     steps:
-      # Checkout repo
-      - name: Checkout source
+
+      # Checkout your repo
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           path: master
 
       # Setup Python
-      - name: Setup Python 3.13
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+          architecture: x64
 
       # Install Buildozer + Cython
-      - name: Install Buildozer 1.5.0 and Cython
+      - name: Install Buildozer and Cython
+        shell: bash
         run: |
           python -m pip install --upgrade pip setuptools wheel
           pip install buildozer==1.5.0 cython==0.29.36
 
-      # Prepare Android SDK + Accept Licenses
-      - name: Prepare Android SDK (auto-accept licenses)
+      # Prepare Android SDK (cmdline-tools + platform-tools + build-tools)
+      - name: Prepare Android SDK
         shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root || 'master' }}
         run: |
           set -euxo pipefail
-          SDKROOT="$GITHUB_WORKSPACE/master/.buildozer_global/android/platform/android-sdk"
+
+          SDKROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform/android-sdk"
           mkdir -p "$SDKROOT"
 
           sudo apt-get update -y
-          sudo apt-get install -y unzip curl jq
+          sudo apt-get install -y unzip curl jq || true
 
-          # Download cmdline-tools
+          # Download command line tools
           TMPDIR="$(mktemp -d)"
-          curl -fsSL -o "$TMPDIR/cmdline-tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip
+          curl -fsSL -o "$TMPDIR/cmdline-tools.zip" \
+            "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
           unzip -q "$TMPDIR/cmdline-tools.zip" -d "$TMPDIR"
-          mkdir -p "$SDKROOT/cmdline-tools"
-          rm -rf "$SDKROOT/cmdline-tools/latest"
-          mv "$TMPDIR/cmdline-tools" "$SDKROOT/cmdline-tools/latest"
+          mkdir -p "$SDKROOT/cmdline-tools/latest"
+          mv "$TMPDIR/cmdline-tools"/* "$SDKROOT/cmdline-tools/latest/"
+          rm -rf "$TMPDIR"
 
-          # Legacy tools/bin shim
+          # Create legacy tools/bin shim for Buildozer
           mkdir -p "$SDKROOT/tools/bin"
-          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
+          ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" \
+                  "$SDKROOT/tools/bin/sdkmanager"
           chmod +x "$SDKROOT/tools/bin/sdkmanager"
 
-          export ANDROID_HOME="$SDKROOT"
           export ANDROID_SDK_ROOT="$SDKROOT"
+          export ANDROID_HOME="$SDKROOT"
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
-          # Accept licenses forcibly
+          # Accept all licenses automatically
           yes | sdkmanager --sdk_root="$SDKROOT" --licenses || true
 
-          # Install packages with forced acceptance
-          sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;36.1.0" --verbose --channel=3 || true
+          # Install essential Android SDK packages
+          sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
 
       # Install Android NDK
       - name: Install Android NDK 25b
         shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root || 'master' }}
         run: |
           set -euxo pipefail
-          NDKDIR="$GITHUB_WORKSPACE/master/.buildozer_global/android/platform"
-          mkdir -p "$NDKDIR"
-          curl -fsSL -o "$NDKDIR/ndk.zip" https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
-          unzip -q "$NDKDIR/ndk.zip" -d "$NDKDIR"
-          rm "$NDKDIR/ndk.zip"
-          echo "NDK installed at $NDKDIR/android-ndk-r25b"
+
+          PLATFORMDIR="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform"
+          mkdir -p "$PLATFORMDIR"
+
+          curl -fsSL -o "$PLATFORMDIR/ndk.zip" \
+            https://dl.google.com/android/repository/android-ndk-r25b-linux.zip
+          unzip -q "$PLATFORMDIR/ndk.zip" -d "$PLATFORMDIR"
+          rm "$PLATFORMDIR/ndk.zip"
 
       # Build APK
       - name: Build Android debug APK
         shell: bash
+        env:
+          REPO_ROOT: ${{ inputs.repository_root || 'master' }}
+          WORKDIR: ${{ inputs.workdir || 'test_app' }}
         run: |
-          cd $GITHUB_WORKSPACE/master/test_app
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE/$REPO_ROOT/$WORKDIR"
           buildozer android debug --verbose --yes
 
-      # Upload APK
+      # Upload the final APK
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: test_app/bin/*.apk
+          path: ${{ inputs.workdir }}/bin/*.apk

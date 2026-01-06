@@ -92,6 +92,7 @@ jobs:
           set -euxo pipefail
           cd "$GITHUB_WORKSPACE/$REPO_ROOT/$WORKDIR"
           buildozer android debug --verbose --yes
+          echo "end lamine"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

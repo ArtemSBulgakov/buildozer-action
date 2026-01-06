@@ -7,12 +7,10 @@ on:
       - gh-pages
     tags:
       - '**'
-
   pull_request:
     branches-ignore:
       - data
       - gh-pages
-
   workflow_dispatch:
     inputs:
       repository_root:
@@ -29,65 +27,40 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: master
 
-      # --- إعداد Python ---
       - name: Setup Python 3.13
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-          architecture: x64
 
-      # --- تثبيت Buildozer 1.5.0 ---
-      - name: Install Buildozer 1.5.0
+      - name: Install Buildozer and Cython
         shell: bash
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install buildozer==1.5.0 
+          pip install buildozer==1.5.0 cython==0.29.36
 
-      # --- إعداد Android SDK + NDK ---
-      - name: Prepare Android SDK (robust)
+      - name: Prepare Android SDK
         shell: bash
         env:
           REPO_ROOT: ${{ inputs.repository_root || 'master' }}
         run: |
           set -euxo pipefail
-
           SDKROOT="$GITHUB_WORKSPACE/${REPO_ROOT}/.buildozer_global/android/platform/android-sdk"
           mkdir -p "$SDKROOT"
-
           sudo apt-get update -y
           sudo apt-get install -y unzip curl jq || true
 
           TMPDIR="$(mktemp -d)"
           ZIP="$TMPDIR/cmdline-tools.zip"
-          URLS=(
-            "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
-            "https://dl.google.com/android/repository/commandlinetools-linux-8512546_latest.zip"
-          )
-          downloaded=false
-          for url in "${URLS[@]}"; do
-            for i in 1 2 3; do
-              if curl -fsSL -o "$ZIP" "$url"; then
-                downloaded=true
-                break 2
-              fi
-              sleep 2
-            done
-          done
-          if [ "$downloaded" != "true" ]; then
-            echo "::error::Failed to download cmdline-tools"
-            exit 1
-          fi
-
+          curl -fsSL -o "$ZIP" "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
           unzip -q "$ZIP" -d "$TMPDIR"
-          EXTRACTED="$TMPDIR/cmdline-tools"
+
           mkdir -p "$SDKROOT/cmdline-tools"
           rm -rf "$SDKROOT/cmdline-tools/latest" || true
-          mv "$EXTRACTED" "$SDKROOT/cmdline-tools/latest"
+          mv "$TMPDIR/cmdline-tools" "$SDKROOT/cmdline-tools/latest"
 
           mkdir -p "$SDKROOT/tools/bin"
           ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
@@ -98,25 +71,20 @@ jobs:
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
           yes | sdkmanager --sdk_root="$SDKROOT" --licenses 2>/dev/null || true
-          for pkg in "platform-tools" "platforms;android-33" "build-tools;36.1.0"; do
-            sdkmanager --sdk_root="$SDKROOT" "$pkg" || true
+
+          # تثبيت build-tools 33.0.2 لتجنب مشاكل الرخص
+          for pkg in "platform-tools" "platforms;android-33" "build-tools;33.0.2"; do
+              sdkmanager --sdk_root="$SDKROOT" "$pkg" || true
           done
 
-      # --- Build with Buildozer ---
       - name: Build Android debug APK
         shell: bash
         run: |
           cd $GITHUB_WORKSPACE/master/test_app
-          python -m pip install --upgrade pip setuptools wheel
-          pip install cython==0.29.36 buildozer==1.5.0
-
           buildozer android debug
 
-      # --- رفع الـ APK كـ artifact ---
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
           path: ${{ inputs.workdir || 'test_app' }}/bin/*.apk
-
- 

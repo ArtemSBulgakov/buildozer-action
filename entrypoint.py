@@ -68,7 +68,7 @@ def install_buildozer(buildozer_version):
 
 def apply_buildozer_settings():
     # Buildozer settings to disable interactions
-    env["BUILDOZER_WARN_ON_ROOT"] = "0"
+    env["BUILDOZER_WARN_ON_ROOT"] = "1"
     env["APP_ANDROID_ACCEPT_SDK_LICENSE"] = "1"
     # Do not allow to change directories
     env["BUILDOZER_BUILD_DIR"] = "./.buildozer"

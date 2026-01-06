@@ -1,20 +1,16 @@
 #!/bin/python3
 """
-Buildozer action — venv-safe version with automatic SDK commandline-tools install
-and license acceptance.
+Buildozer action — robust venv + SDK commandline-tools installer
 
-Behavior summary:
-- create a repo-local venv (.venv)
-- install buildozer into venv
-- patch buildozer to use .buildozer_global inside the workspace
-- ensure Android commandline-tools/sdkmanager exists under .buildozer_global/android/platform/android-sdk
-  (download and install commandline-tools if missing)
-- accept Android SDK licenses and try to install platform-tools, platforms;android-33 and build-tools;36.1.0
-- cd to workdir and run buildozer (answers 'y' to root prompt)
-- emit artifact path to GITHUB_OUTPUT
+This script is intended to be the entrypoint for a GitHub Action that builds
+an Android APK with Buildozer. It creates a repo-local virtualenv, installs
+Buildozer inside it, patches Buildozer to use a workspace-local global dir,
+ensures Android commandline-tools (sdkmanager) exist under
+.buildozer_global/android/platform/android-sdk, accepts licenses, installs
+required SDK packages (platform-tools, platforms;android-33, build-tools),
+then runs Buildozer from the specified workdir.
 
-This script is intended to be used as the entrypoint of a GitHub Action that runs from the
-repository root (after checkout). It is defensive and best-effort to work on ephemeral runners.
+This version is defensive and attempts to work on GitHub-hosted runners.
 """
 
 import os
@@ -24,7 +20,7 @@ import shutil
 import tempfile
 from os import environ as env
 
-# will be set by create_and_use_venv()
+# Global values set by create_and_use_venv()
 VENV_DIR = None
 VENV_PYTHON = None
 VENV_BIN = None
@@ -42,7 +38,7 @@ def main():
     apply_buildozer_settings()
     apply_patches()
 
-    # Ensure SDK commandline tools exist and accept licenses before building
+    # Ensure SDK commandline-tools exist and accept licenses before building
     ensure_commandline_tools_and_accept_licenses(repository_root)
 
     change_directory(repository_root, workdir)
@@ -51,7 +47,7 @@ def main():
 
 
 def change_owner(user, repository_root):
-    # No-op placeholder
+    # Placeholder (no-op). Could call chown if required.
     return
 
 
@@ -73,8 +69,10 @@ def create_and_use_venv(repository_root):
     VENV_PYTHON = os.path.join(VENV_DIR, "bin", "python")
     VENV_BIN = os.path.join(VENV_DIR, "bin")
 
-    subprocess.check_call([VENV_PYTHON, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"]) 
+    # upgrade pip inside venv
+    subprocess.check_call([VENV_PYTHON, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"])
 
+    # export to environment so later steps use venv
     env["VIRTUAL_ENV"] = VENV_DIR
     env["PATH"] = VENV_BIN + ":" + env.get("PATH", "")
     print(f"Activated venv: {VENV_PYTHON}")
@@ -115,89 +113,127 @@ def apply_buildozer_settings():
 def ensure_commandline_tools_and_accept_licenses(repository_root):
     """
     Ensure sdkmanager exists under .buildozer_global/android/platform/android-sdk; if not,
-    download commandline-tools, install them into that SDK root, accept licenses and install packages.
+    download Google commandline-tools, install them into that SDK root, accept licenses and install packages.
+    This function will try a couple of known download URLs and will create a minimal
+    tools/bin shim so Buildozer's expectations (tools/bin/sdkmanager) are met.
+
+    This function uses a workspace-local SDK root:
+      <GITHUB_WORKSPACE>/<INPUT_REPOSITORY_ROOT>/.buildozer_global/android/platform/android-sdk
     """
     buildozer_global = os.path.join(env.get("GITHUB_WORKSPACE", ""), os.path.normpath(env.get("INPUT_REPOSITORY_ROOT", repository_root)), ".buildozer_global")
     sdk_root = os.path.join(buildozer_global, "android", "platform", "android-sdk")
-    sdkmanager = os.path.join(sdk_root, "tools", "bin", "sdkmanager")
 
-    # alternative path in newer layouts
-    alt_sdkmanager = os.path.join(sdk_root, "cmdline-tools", "latest", "bin", "sdkmanager")
-    cmdline_tools_zip_urls = [
-        # commonly available commandline-tools tarball (version may change in the future)
+    # prefer tools/bin/sdkmanager (legacy location used by some tools)
+    legacy_sdkmanager = os.path.join(sdk_root, "tools", "bin", "sdkmanager")
+    # newer location under cmdline-tools/<release>/bin/sdkmanager
+    cmdline_candidate = os.path.join(sdk_root, "cmdline-tools", "latest", "bin", "sdkmanager")
+
+    # URLs for commandline tools zips (may need updating in future)
+    cmdline_urls = [
         "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip",
         "https://dl.google.com/android/repository/commandlinetools-linux-8512546_latest.zip",
     ]
 
-    if os.path.exists(sdkmanager) or os.path.exists(alt_sdkmanager):
-        if os.path.exists(alt_sdkmanager):
-            sdkmanager = alt_sdkmanager
-        print(f"sdkmanager found at {sdkmanager}")
+    sdkmanager_path = None
+
+    if os.path.exists(legacy_sdkmanager):
+        sdkmanager_path = legacy_sdkmanager
+        print(f"Found sdkmanager at legacy path: {sdkmanager_path}")
+    elif os.path.exists(cmdline_candidate):
+        sdkmanager_path = cmdline_candidate
+        print(f"Found sdkmanager at cmdline-tools path: {sdkmanager_path}")
     else:
-        # try to download commandline tools and install into sdk_root
-        print("sdkmanager not found under .buildozer_global — attempting to download commandline-tools")
+        # try to download and install commandline tools into sdk_root
+        print("sdkmanager not found — attempting to download and install Android commandline-tools into workspace .buildozer_global")
         try:
             os.makedirs(sdk_root, exist_ok=True)
-            tmp = tempfile.mkdtemp()
+            tmp = tempfile.mkdtemp(prefix="cmdline-tools-")
             zip_path = os.path.join(tmp, "cmdline-tools.zip")
             downloaded = False
-            for url in cmdline_tools_zip_urls:
+            for url in cmdline_urls:
                 try:
-                    print(f"Downloading commandline-tools from {url} ...")
+                    print(f"Downloading: {url}")
                     subprocess.check_call(["curl", "-fsSL", "-o", zip_path, url])
                     downloaded = True
                     break
                 except subprocess.CalledProcessError:
-                    print(f"Failed to download from {url}, trying next URL...")
+                    print(f"download failed for {url}, trying next")
             if not downloaded:
-                print("::warning::Could not download commandline-tools. Skipping automatic sdkmanager install.")
+                print("::warning::Failed to download commandline-tools — sdkmanager will be unavailable.")
                 shutil.rmtree(tmp, ignore_errors=True)
                 return
 
-            # unzip into sdk_root/cmdline-tools/latest
-            dest = os.path.join(sdk_root, "cmdline-tools")
-            os.makedirs(dest, exist_ok=True)
+            # unzip into tmp and then move cmdline-tools into sdk_root/cmdline-tools/latest
             subprocess.check_call(["unzip", "-q", zip_path, "-d", tmp])
-            # the zip contains a folder named 'cmdline-tools'
-            # move extracted cmdline-tools to sdk_root/cmdline-tools/latest
             extracted = os.path.join(tmp, "cmdline-tools")
-            latest_dest = os.path.join(dest, "latest")
+            if not os.path.exists(extracted):
+                # some zips contain a top-level folder, try to find it
+                for name in os.listdir(tmp):
+                    cand = os.path.join(tmp, name)
+                    if os.path.isdir(cand) and "cmdline-tools" in name:
+                        extracted = cand
+                        break
+
+            dest_parent = os.path.join(sdk_root, "cmdline-tools")
+            os.makedirs(dest_parent, exist_ok=True)
+            latest_dest = os.path.join(dest_parent, "latest")
             if os.path.exists(latest_dest):
                 shutil.rmtree(latest_dest)
             shutil.move(extracted, latest_dest)
-            sdkmanager = os.path.join(latest_dest, "bin", "sdkmanager")
-            os.chmod(sdkmanager, 0o755)
-            print(f"Installed commandline-tools to {latest_dest}")
+
+            sdkmanager_path = os.path.join(latest_dest, "bin", "sdkmanager")
+            os.chmod(sdkmanager_path, 0o755)
+            print(f"Installed commandline-tools -> {latest_dest}")
+
+            # create legacy tools/bin shim so Buildozer can find sdkmanager at tools/bin/sdkmanager
+            shim_tools_bin = os.path.join(sdk_root, "tools", "bin")
+            os.makedirs(shim_tools_bin, exist_ok=True)
+            shim_sdkmanager = os.path.join(shim_tools_bin, "sdkmanager")
+            if os.path.exists(shim_sdkmanager):
+                os.remove(shim_sdkmanager)
+            try:
+                os.symlink(sdkmanager_path, shim_sdkmanager)
+            except Exception:
+                # fallback to copying
+                shutil.copyfile(sdkmanager_path, shim_sdkmanager)
+                os.chmod(shim_sdkmanager, 0o755)
+
+            # cleanup tmp
             shutil.rmtree(tmp, ignore_errors=True)
         except Exception as e:
             print(f"::warning::Failed to install commandline-tools automatically: {e}")
             return
 
-    # Prepare environment for sdkmanager
+    if not sdkmanager_path or not os.path.exists(sdkmanager_path):
+        print("::warning::sdkmanager still not available after install attempt — Buildozer may try to install SDK itself.")
+        return
+
+    # Prepare env for sdkmanager and accept licenses
     local_env = os.environ.copy()
     local_env["ANDROID_SDK_ROOT"] = sdk_root
     local_env["ANDROID_HOME"] = sdk_root
-
-    # Accept licenses
+    # ensure tool is executable
     try:
-        print("Accepting Android SDK licenses (sdkmanager --licenses) ...")
-        subprocess.check_call(f"yes | \"{sdkmanager}\" --licenses", shell=True, env=local_env)
-        print("Accepted Android SDK licenses.")
+        os.chmod(sdkmanager_path, 0o755)
+    except Exception:
+        pass
+
+    try:
+        print("Accepting SDK licenses via sdkmanager --licenses ...")
+        subprocess.check_call(f'yes | "{sdkmanager_path}" --sdk_root="{sdk_root}" --licenses', shell=True, env=local_env)
+        print("Accepted SDK licenses.")
     except subprocess.CalledProcessError as e:
-        print(f"::warning::Failed to accept licenses with sdkmanager ({e}). Continuing — Buildozer may still prompt.")
+        print(f"::warning::Failed to accept licenses: {e} — continuing, Buildozer may still prompt")
 
-    packages = [
-        "platform-tools",
-        "platforms;android-33",
-        "build-tools;36.1.0",
-    ]
+    # Install packages
+    packages = ["platform-tools", "platforms;android-33", "build-tools;36.1.0"]
     try:
-        print("Installing Android SDK packages:", packages)
-        pkg_cmd = f'"{sdkmanager}" ' + " ".join(f'\"{p}\"' for p in packages)
+        print("Installing SDK packages:", packages)
+        pkg_cmd = f'"{sdkmanager_path}" --sdk_root="{sdk_root}" ' + " ".join(f'\"{p}\"' for p in packages)
         subprocess.check_call(pkg_cmd, shell=True, env=local_env)
-        print("Installed requested Android SDK packages.")
+        print("Installed SDK packages.")
     except subprocess.CalledProcessError as e:
-        print(f"::warning::Failed to install some SDK packages ({e}). Buildozer may still try to install them later.")
+        print(f"::warning::Failed to install SDK packages: {e} — Buildozer might install them later.")
 
 
 def change_directory(repository_root, workdir):

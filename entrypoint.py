@@ -40,28 +40,23 @@ def fix_home():
 
 
 def install_buildozer(buildozer_version):
-    # Install required Buildozer version
     print("::group::Installing Buildozer")
-    pip_install = [sys.executable] + "-m pip install --user --upgrade".split()
+    pip_install = [sys.executable] + "-m pip install --user --upgrade --break-system-packages".split()
+
     if buildozer_version == "stable":
-        # Install stable buildozer from PyPI
         subprocess.check_call([*pip_install, "buildozer"])
     elif os.path.exists(buildozer_version) and os.path.exists(
         os.path.join(buildozer_version, "buildozer", "__init__.py")
     ):
-        # Install from local directory
         subprocess.check_call([*pip_install, buildozer_version])
     elif buildozer_version.startswith("git+"):
-        # Install from specified git+ link
         subprocess.check_call([*pip_install, buildozer_version])
     elif buildozer_version == "":
-        # Just do nothing
         print(
             "::warning::Buildozer is not installed because "
             "specified buildozer_version is nothing."
         )
     else:
-        # Install specified ref from repository
         subprocess.check_call(
             [
                 *pip_install,

@@ -5,14 +5,6 @@ on:
     branches-ignore:
       - data
       - gh-pages
-    tags:
-      - '**'
-
-  pull_request:
-    branches-ignore:
-      - data
-      - gh-pages
-
   workflow_dispatch:
     inputs:
       repository_root:
@@ -29,45 +21,42 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # --- Checkout source code ---
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: master
 
-      # --- Setup Python ---
       - name: Setup Python 3.13
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
           architecture: x64
 
-      # --- Install Buildozer and Cython ---
       - name: Install Buildozer 1.5.0 and Cython
-        shell: bash
         run: |
           python -m pip install --upgrade pip setuptools wheel
           pip install cython==0.29.36 buildozer==1.5.0
 
-      # --- Prepare Android SDK & NDK with Build-Tools 33.0.2 ---
-      - name: Prepare Android SDK
+      - name: Prepare Android SDK + NDK
         shell: bash
         run: |
           set -euxo pipefail
           REPO_ROOT="${{ inputs.repository_root || 'master' }}"
           SDKROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform/android-sdk"
-          mkdir -p "$SDKROOT"
+          NDKROOT="$GITHUB_WORKSPACE/$REPO_ROOT/.buildozer_global/android/platform/android-ndk-r25b"
+          mkdir -p "$SDKROOT" "$NDKROOT"
 
           sudo apt-get update -y
-          sudo apt-get install -y unzip curl jq || true
+          sudo apt-get install -y unzip curl jq openjdk-11-jdk || true
 
+          # --- Install cmdline-tools ---
           TMPDIR="$(mktemp -d)"
           curl -fsSL -o "$TMPDIR/cmdline-tools.zip" "https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip"
           unzip -q "$TMPDIR/cmdline-tools.zip" -d "$TMPDIR"
-
           mkdir -p "$SDKROOT/cmdline-tools/latest"
           mv "$TMPDIR/cmdline-tools"/* "$SDKROOT/cmdline-tools/latest/"
+          rm -rf "$TMPDIR"
 
+          # --- Legacy shim for Buildozer ---
           mkdir -p "$SDKROOT/tools/bin"
           ln -sf "$SDKROOT/cmdline-tools/latest/bin/sdkmanager" "$SDKROOT/tools/bin/sdkmanager"
           chmod +x "$SDKROOT/tools/bin/sdkmanager"
@@ -76,26 +65,29 @@ jobs:
           export ANDROID_HOME="$SDKROOT"
           export PATH="$SDKROOT/cmdline-tools/latest/bin:$PATH"
 
-          # Accept all licenses
-          yes | sdkmanager --licenses || true
+          # --- Accept all licenses ---
+          yes | sdkmanager --sdk_root="$SDKROOT" --licenses || true
 
-          # Install required SDK packages (stable versions to avoid license issues)
-          sdkmanager "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+          # --- Install required packages ---
+          sdkmanager --sdk_root="$SDKROOT" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
 
-          # Verify aidl exists
-          echo "Checking for aidl binary..."
-          find "$SDKROOT/build-tools" -type f -name aidl
+          # --- Install NDK 25b ---
+          curl -fsSL -o "$GITHUB_WORKSPACE/ndk.zip" "https://dl.google.com/android/repository/android-ndk-r25b-linux.zip"
+          unzip -q "$GITHUB_WORKSPACE/ndk.zip" -d "$GITHUB_WORKSPACE/.buildozer_global/android/platform"
+          rm "$GITHUB_WORKSPACE/ndk.zip"
 
-      # --- Build APK with Buildozer ---
+          echo "SDK & NDK prepared:"
+          ls -la "$SDKROOT"
+          ls -la "$NDKROOT"
+
       - name: Build Android debug APK
         shell: bash
         run: |
-          cd $GITHUB_WORKSPACE/${{ inputs.repository_root || 'master' }}/${{ inputs.workdir || 'test_app' }}
+          cd $GITHUB_WORKSPACE/${{ inputs.repository_root }}/test_app
           buildozer android debug
 
-      # --- Upload APK artifact ---
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: ${{ inputs.workdir || 'test_app' }}/bin/*.apk
+          path: ${{ inputs.workdir }}/bin/*.apk

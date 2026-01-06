@@ -106,7 +106,7 @@ jobs:
       - name: Build Android debug APK
         shell: bash
         run: |
-          cd ${{ inputs.workdir || 'test_app' }}
+          cd $GITHUB_WORKSPACE/test_app
           buildozer android debug
 
       # --- رفع الـ APK كـ artifact ---
